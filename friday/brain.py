@@ -58,10 +58,11 @@ def _ask_local(messages: list[dict]) -> str:
         "model": os.environ.get("FRIDAY_LOCAL_MODEL", "qwen3:1.7b"),
         "messages": messages,
         "stream": False,
+        "think": False,
     }
     url = _local_chat_url()
     try:
-        body = _post_json(url, payload)
+        body = _post_json(url, payload, timeout=120.0)
     except urllib.error.URLError as exc:
         # This fires when the runner is off or the address is wrong.
         raise LocalRunnerDown(
@@ -80,10 +81,40 @@ def _ask_local(messages: list[dict]) -> str:
 
 def _ask_cloud(messages: list[dict]) -> str:
     """
-    Normal mode: use whatever cloud provider BARBIE already uses.
-    Placeholder: we'll fill this in once we see your old code.
+    Normal mode: calls the cloud model.
+    Uses standard OpenAI-compatible API (works for Groq, OpenRouter, Gemini, etc).
     """
-    raise NotImplementedError("Cloud mode: plug in BARBIE's original API call here.")
+    api_key = os.environ.get("CLOUD_API_KEY")
+    base_url = os.environ.get(
+        "CLOUD_BASE_URL", "https://api.groq.com/openai/v1")
+
+    if not api_key:
+        raise RuntimeError("Normal mode requires CLOUD_API_KEY to be set.")
+
+    url = base_url.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": os.environ.get("CLOUD_MODEL", "llama3-8b-8192"),
+        "messages": messages,
+        "stream": False,
+    }
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}"
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=30.0) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        return body["choices"][0]["message"]["content"]
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Cloud API failed: {exc}") from exc
 
 
 def ask(messages: list[dict]) -> str:
