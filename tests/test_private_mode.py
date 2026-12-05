@@ -106,8 +106,11 @@ def test_stopped_runner_raises_and_sends_nothing_else(monkeypatch):
 def test_normal_mode_does_not_call_localhost(fake, monkeypatch):
     # Normal mode = no FRIDAY_PRIVATE.
     monkeypatch.delenv("FRIDAY_PRIVATE", raising=False)
-    # Our placeholder cloud path raises NotImplementedError; that's fine.
-    with pytest.raises(NotImplementedError):
+    # No cloud key means it should raise a RuntimeError immediately.
+    monkeypatch.delenv("CLOUD_API_KEY", raising=False)
+
+    with pytest.raises(RuntimeError, match="requires CLOUD_API_KEY"):
         brain.ask([{"role": "user", "content": "hi"}])
+
     # No localhost URL was hit by the fake transport.
     assert fake.urls == []
