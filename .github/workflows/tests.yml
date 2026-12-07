@@ -18,7 +18,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install pytest
+      - name: No API keys anywhere in the history
+        run: |
+          if git grep -i -E "(gsk_|sk-|api_key)" $(git rev-list --all); then
+            echo "::error::Found a potential API key in history!"
+            exit 1
+          else
+            echo "No secrets found in history. Clean!"
+          fi
+
+      - name: Install pytest and pytest-socket
         run: python -m pip install --upgrade pip pytest pytest-socket
 
       - name: Run private-mode tests (network disabled)
