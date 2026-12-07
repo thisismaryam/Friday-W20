@@ -36,6 +36,21 @@ def _local_chat_url() -> str:
     return url + "/v1/chat/completions"
 
 
+def _local_base() -> str:
+    # Trailing slash stripped so we can safely append a path.
+    return os.environ.get("FRIDAY_LOCAL_URL", DEFAULT_LOCAL_URL).rstrip("/")
+
+
+def _local_chat_url() -> str:
+    url = _local_base()
+    # SECURITY LOCK: Private mode must NEVER go to a remote server
+    if not (url.startswith("http://localhost") or url.startswith("http://127.0.0.1")):
+        raise LocalRunnerDown(
+            f"Security Error: Private mode tried to use a non-local URL ({url})."
+        )
+    return url + "/v1/chat/completions"
+
+
 def _local_chat_url() -> str:
     # Ollama exposes an OpenAI-compatible chat endpoint here.
     return _local_base() + "/v1/chat/completions"
