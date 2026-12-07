@@ -11,7 +11,6 @@ assert exactly which URLs were hit.
 """
 
 import json
-import urllib.error
 
 import pytest
 
@@ -32,7 +31,7 @@ class FakeTransport:
         # req is a urllib.request.Request; .full_url is the full address.
         self.urls.append(req.full_url)
         if self.fail:
-            raise urllib.error.URLError("connection refused")
+            raise ConnectionRefusedError("connection refused")
         return _FakeResponse(self.reply)
 
 

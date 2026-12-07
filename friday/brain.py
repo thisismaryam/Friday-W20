@@ -8,12 +8,12 @@ Private mode -> FRIDAY_PRIVATE=1 forces every request to the local runner
                 touch the network anywhere else.
 """
 
-import json
 import ipaddress
+import json
 import os
-from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 
 # Default local runner address (Ollama's own address, no path).
@@ -89,7 +89,7 @@ def _ask_local(messages: list[dict]) -> str:
     url = _local_chat_url()
     try:
         body = _post_json(url, payload, timeout=120.0)
-    except (urllib.error.URLError, TimeoutError) as exc:
+    except OSError as exc:
         # This fires when the runner is off or times out.
         raise LocalRunnerDown(
             f"Private mode is on but the local runner is not answering at "
