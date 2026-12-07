@@ -85,6 +85,23 @@ def test_private_mode_honours_custom_local_url(fake, monkeypatch):
     assert fake.urls == ["http://127.0.0.1:9999/v1/chat/completions"]
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.example.com",
+        "http://localhost.attacker.example",
+    ],
+)
+def test_private_mode_rejects_non_local_url_without_sending(url, fake, monkeypatch):
+    monkeypatch.setenv("FRIDAY_PRIVATE", "1")
+    monkeypatch.setenv("FRIDAY_LOCAL_URL", url)
+
+    with pytest.raises(brain.LocalRunnerDown, match="only allows a local runner URL"):
+        brain.ask([{"role": "user", "content": "hi"}])
+
+    assert fake.urls == []
+
+
 def test_stopped_runner_raises_and_sends_nothing_else(monkeypatch):
     # Runner is off: the fake transport raises URLError.
     fail_transport = FakeTransport(fail=True)
@@ -114,3 +131,14 @@ def test_normal_mode_does_not_call_localhost(fake, monkeypatch):
 
     # No localhost URL was hit by the fake transport.
     assert fake.urls == []
+
+
+def test_normal_mode_answers_through_cloud(fake, monkeypatch):
+    monkeypatch.delenv("FRIDAY_PRIVATE", raising=False)
+    monkeypatch.setenv("CLOUD_API_KEY", "test-key")
+    monkeypatch.setenv("CLOUD_BASE_URL", "https://cloud.example/v1")
+
+    out = brain.ask([{"role": "user", "content": "hi"}])
+
+    assert out == "hello from fake"
+    assert fake.urls == ["https://cloud.example/v1/chat/completions"]

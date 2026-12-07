@@ -9,7 +9,9 @@ Private mode -> FRIDAY_PRIVATE=1 forces every request to the local runner
 """
 
 import json
+import ipaddress
 import os
+from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
 
@@ -28,10 +30,29 @@ def _is_private() -> bool:
 
 def _local_chat_url() -> str:
     url = _local_base()
-    # SECURITY LOCK: Private mode must NEVER go to a remote server
-    if not (url.startswith("http://localhost") or url.startswith("http://127.0.0.1")):
+    try:
+        parsed = urlsplit(url)
+    except ValueError as exc:
         raise LocalRunnerDown(
-            f"Security Error: Private mode tried to use a non-local URL ({url})."
+            f"Private mode only allows a local runner URL; refusing {url}."
+        ) from exc
+
+    hostname = parsed.hostname
+    try:
+        is_loopback_ip = hostname is not None and ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        is_loopback_ip = False
+
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or not (hostname == "localhost" or is_loopback_ip)
+    ):
+        raise LocalRunnerDown(
+            f"Private mode only allows a local runner URL; refusing {url}."
         )
     return url + "/v1/chat/completions"
 
@@ -39,21 +60,6 @@ def _local_chat_url() -> str:
 def _local_base() -> str:
     # Trailing slash stripped so we can safely append a path.
     return os.environ.get("FRIDAY_LOCAL_URL", DEFAULT_LOCAL_URL).rstrip("/")
-
-
-def _local_chat_url() -> str:
-    url = _local_base()
-    # SECURITY LOCK: Private mode must NEVER go to a remote server
-    if not (url.startswith("http://localhost") or url.startswith("http://127.0.0.1")):
-        raise LocalRunnerDown(
-            f"Security Error: Private mode tried to use a non-local URL ({url})."
-        )
-    return url + "/v1/chat/completions"
-
-
-def _local_chat_url() -> str:
-    # Ollama exposes an OpenAI-compatible chat endpoint here.
-    return _local_base() + "/v1/chat/completions"
 
 
 def _post_json(url: str, payload: dict, timeout: float = 30.0) -> dict:
