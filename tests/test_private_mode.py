@@ -85,6 +85,26 @@ def test_private_mode_honours_custom_local_url(fake, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "local_url,expected",
+    [
+        ("http://127.0.0.1:9999/v1", "http://127.0.0.1:9999/v1/chat/completions"),
+        (
+            "http://127.0.0.1:9999/v1/chat/completions",
+            "http://127.0.0.1:9999/v1/chat/completions",
+        ),
+    ],
+)
+def test_private_mode_does_not_duplicate_chat_path(local_url, expected, fake, monkeypatch):
+    monkeypatch.setenv("FRIDAY_PRIVATE", "1")
+    monkeypatch.setenv("FRIDAY_LOCAL_URL", local_url)
+
+    out = brain.ask("hi")
+
+    assert out == "hello from fake"
+    assert fake.urls == [expected]
+
+
+@pytest.mark.parametrize(
     "url",
     [
         "https://api.example.com",
@@ -122,8 +142,8 @@ def test_stopped_runner_raises_and_sends_nothing_else(monkeypatch):
 def test_normal_mode_does_not_call_localhost(fake, monkeypatch):
     # Normal mode = no FRIDAY_PRIVATE.
     monkeypatch.delenv("FRIDAY_PRIVATE", raising=False)
-    # No cloud key means it should raise a RuntimeError immediately.
-    monkeypatch.delenv("CLOUD_API_KEY", raising=False)
+    for var in (*brain._CLOUD_KEY_ENVS, *brain._CLOUD_URL_ENVS):
+        monkeypatch.delenv(var, raising=False)
 
     with pytest.raises(RuntimeError, match="requires CLOUD_API_KEY"):
         brain.ask([{"role": "user", "content": "hi"}])
@@ -141,3 +161,16 @@ def test_normal_mode_answers_through_cloud(fake, monkeypatch):
 
     assert out == "hello from fake"
     assert fake.urls == ["https://cloud.example/v1/chat/completions"]
+
+
+def test_normal_mode_supports_friday_and_openai_env_vars(fake, monkeypatch):
+    monkeypatch.delenv("FRIDAY_PRIVATE", raising=False)
+    for var in (*brain._CLOUD_KEY_ENVS, *brain._CLOUD_URL_ENVS):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-sandbox-key")
+    monkeypatch.setenv("FRIDAY_URL", "https://sandbox.example/v1/chat/completions")
+
+    out = brain.ask([{"role": "user", "content": "hi"}])
+
+    assert out == "hello from fake"
+    assert fake.urls == ["https://sandbox.example/v1/chat/completions"]

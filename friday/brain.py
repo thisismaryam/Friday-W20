@@ -8,6 +8,7 @@ Private mode -> FRIDAY_PRIVATE=1 forces every request to the local runner
                 touch the network anywhere else.
 """
 
+import http.client
 import ipaddress
 import json
 import os
@@ -18,14 +19,71 @@ from urllib.parse import urlsplit
 
 # Default local runner address (Ollama's own address, no path).
 DEFAULT_LOCAL_URL = "http://localhost:11434"
+DEFAULT_CLOUD_URL = "https://api.groq.com/openai/v1"
+
+_CLOUD_KEY_ENVS = (
+    "CLOUD_API_KEY",
+    "FRIDAY_API_KEY",
+    "OPENAI_API_KEY",
+    "MODEL_API_KEY",
+    "GROQ_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "OPENROUTER_API_KEY",
+    "ANTHROPIC_API_KEY",
+)
+
+_CLOUD_URL_ENVS = (
+    "CLOUD_BASE_URL",
+    "FRIDAY_URL",
+    "OPENAI_BASE_URL",
+    "MODEL_BASE_URL",
+    "GROQ_BASE_URL",
+)
+
+_CLOUD_MODEL_ENVS = (
+    "CLOUD_MODEL",
+    "FRIDAY_MODEL",
+    "OPENAI_MODEL",
+    "GROQ_MODEL",
+)
 
 
 class LocalRunnerDown(RuntimeError):
     """Raised when private mode is on but the local runner isn't answering."""
 
 
+def _first_env(*names: str) -> str | None:
+    """Return the first non-empty stripped environment variable value."""
+    for name in names:
+        val = os.environ.get(name)
+        if val and val.strip():
+            return val.strip()
+    return None
+
+
 def _is_private() -> bool:
-    return os.environ.get("FRIDAY_PRIVATE") == "1"
+    val = (os.environ.get("FRIDAY_PRIVATE") or "").strip().lower()
+    return val in {"1", "true", "yes", "on"}
+
+
+def _local_base() -> str:
+    # Trailing slash stripped so we can safely append a path.
+    raw = os.environ.get("FRIDAY_LOCAL_URL")
+    if raw is None or not raw.strip():
+        return DEFAULT_LOCAL_URL
+    return raw.strip().rstrip("/")
+
+
+def _append_chat_path(url: str) -> str:
+    """Normalize a base or full chat-completions URL to a chat endpoint."""
+    base = url.rstrip("/")
+    path = urlsplit(base).path
+    if path.endswith("/chat/completions") or path.endswith("/api/chat"):
+        return base
+    if path:
+        return base + "/chat/completions"
+    return base + "/v1/chat/completions"
 
 
 def _local_chat_url() -> str:
@@ -54,25 +112,43 @@ def _local_chat_url() -> str:
         raise LocalRunnerDown(
             f"Private mode only allows a local runner URL; refusing {url}."
         )
-    return url + "/v1/chat/completions"
+    return _append_chat_path(url)
 
 
-def _local_base() -> str:
-    # Trailing slash stripped so we can safely append a path.
-    return os.environ.get("FRIDAY_LOCAL_URL", DEFAULT_LOCAL_URL).rstrip("/")
-
-
-def _post_json(url: str, payload: dict, timeout: float = 30.0) -> dict:
+def _post_json(
+    url: str,
+    payload: dict,
+    timeout: float = 30.0,
+    headers: dict[str, str] | None = None,
+) -> dict:
     """POST JSON to url, return the parsed JSON. Network failures bubble up."""
+    req_headers = {"Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json"},
+        headers=req_headers,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def _extract_content(body: dict) -> str:
+    """Extract assistant text from OpenAI-compatible or Ollama chat payloads."""
+    try:
+        return body["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        pass
+    if isinstance(body, dict):
+        msg = body.get("message")
+        if isinstance(msg, dict) and isinstance(msg.get("content"), str):
+            return msg["content"]
+        if isinstance(body.get("response"), str):
+            return body["response"]
+    raise KeyError("No reply content in response")
 
 
 def _ask_local(messages: list[dict]) -> str:
@@ -81,7 +157,7 @@ def _ask_local(messages: list[dict]) -> str:
     Raises LocalRunnerDown with a clear message if the runner is off.
     """
     payload = {
-        "model": os.environ.get("FRIDAY_LOCAL_MODEL", "qwen3:1.7b"),
+        "model": _first_env("FRIDAY_LOCAL_MODEL") or "qwen3:1.7b",
         "messages": messages,
         "stream": False,
         "think": False,
@@ -89,8 +165,8 @@ def _ask_local(messages: list[dict]) -> str:
     url = _local_chat_url()
     try:
         body = _post_json(url, payload, timeout=120.0)
-    except OSError as exc:
-        # This fires when the runner is off or times out.
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        # This fires when the runner is off, returns an error, or times out.
         raise LocalRunnerDown(
             f"Private mode is on but the local runner is not answering at "
             f"{url}. Start it (e.g. `ollama serve`) and try again. "
@@ -98,8 +174,8 @@ def _ask_local(messages: list[dict]) -> str:
         ) from exc
 
     try:
-        return body["choices"][0]["message"]["content"]
-    except (KeyError, IndexError) as exc:
+        return _extract_content(body)
+    except KeyError as exc:
         raise LocalRunnerDown(
             f"Local runner at {url} returned an unexpected reply: {body!r}"
         ) from exc
@@ -110,46 +186,36 @@ def _ask_cloud(messages: list[dict]) -> str:
     Normal mode: calls the cloud model.
     Uses standard OpenAI-compatible API (works for Groq, OpenRouter, Gemini, etc).
     """
-    api_key = os.environ.get("CLOUD_API_KEY")
-    base_url = os.environ.get(
-        "CLOUD_BASE_URL", "https://api.groq.com/openai/v1")
+    api_key = _first_env(*_CLOUD_KEY_ENVS)
+    custom_url = _first_env(*_CLOUD_URL_ENVS)
 
-    if not api_key:
+    if not api_key and not custom_url:
         raise RuntimeError("Normal mode requires CLOUD_API_KEY to be set.")
 
-    url = base_url.rstrip("/") + "/chat/completions"
+    url = _append_chat_path(custom_url or DEFAULT_CLOUD_URL)
     payload = {
-        "model": os.environ.get("CLOUD_MODEL", "llama3-8b-8192"),
+        "model": _first_env(*_CLOUD_MODEL_ENVS) or "llama3-8b-8192",
         "messages": messages,
         "stream": False,
     }
-
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}"
-        },
-        method="POST",
-    )
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else None
 
     try:
-        with urllib.request.urlopen(req, timeout=30.0) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-        return body["choices"][0]["message"]["content"]
-    except urllib.error.URLError as exc:
+        body = _post_json(url, payload, timeout=30.0, headers=headers)
+        return _extract_content(body)
+    except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
         raise RuntimeError(f"Cloud API failed: {exc}") from exc
 
 
-def ask(messages: list[dict]) -> str:
+def ask(messages: list[dict] | str) -> str:
     """
     The one function BARBIE calls. `messages` is a list of
-    {"role": "user"|"assistant"|"system", "content": "..."} dicts.
+    {"role": "user"|"assistant"|"system", "content": "..."} dicts (or a prompt str).
 
     In private mode this only ever talks to FRIDAY_LOCAL_URL.
     """
+    if isinstance(messages, str):
+        messages = [{"role": "user", "content": messages}]
     if _is_private():
         return _ask_local(messages)
     return _ask_cloud(messages)
